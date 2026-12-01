@@ -56,17 +56,22 @@ func completionCallbackID(requestID string, idx int) string {
 	return fmt.Sprintf("%s-%d", requestID, idx)
 }
 
-// HasCallbacksForRequest returns true if the given completion callbacks map has any callbacks attached
-// that came from the given request ID.
+// HasCallbacksForRequest reports whether holder has callbacks attached for requestID.
+// It may initialize the holder's backing map. Use [HasCallbacksForRequestInMap] to check
+// an existing map without initializing it.
 func HasCallbacksForRequest(holder Holder, requestID string) bool {
 	if holder == nil {
 		return false
 	}
+	return HasCallbacksForRequestInMap(holder.CompletionCallbacks(), requestID)
+}
+
+// HasCallbacksForRequestInMap checks existing callbacks without initializing a backing map.
+func HasCallbacksForRequestInMap(attached chasm.Map[string, *Callback], requestID string) bool {
 	// This relies on attachment being atomic. Assuming that if the first/0th completion callback is
 	// present, then all the other callbacks for the same request would be present too.
 	firstID := completionCallbackID(requestID, 0)
-	cbs := holder.CompletionCallbacks()
-	_, ok := cbs[firstID]
+	_, ok := attached[firstID]
 	return ok
 }
 
