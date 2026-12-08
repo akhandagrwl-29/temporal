@@ -60,6 +60,30 @@ func TestInjectSuite(t *testing.T) {
 	parallelsuite.Run(t, &injectSuite{})
 }
 
+func (s *injectSuite) TestInjectHook() {
+	key := failpoint.NewHookKey[int]("failpointtest.hook")
+	registry := failpoint.NewRegistry()
+	rec := &recordingTB{TB: s.T()}
+	matcher := tenant.Matches("acme")
+	fp := failpointtest.Inject(rec, registry, key, failpointtest.Scoped(matcher))
+	s.Same(fp, registry.Get(key, matcher))
+	fp.Return(42)
+
+	_, ok := key.Execute(registry, tenant.Is("globex"))
+	s.False(ok)
+	misses, truncated := fp.MissedScopes()
+	s.Equal([]string{"tenant=globex"}, misses)
+	s.False(truncated)
+	value, ok := key.Execute(registry, tenant.Is("acme"))
+	s.True(ok)
+	s.Equal(42, value)
+	s.EqualValues(1, fp.TotalFires())
+
+	rec.finish()
+	s.Nil(registry.Get(key, matcher))
+	s.False(rec.failed)
+}
+
 func (s *injectSuite) TestInject() {
 	s.Run("registers the failpoint and removes it when the test ends", func(s *injectSuite) {
 		registry := failpoint.NewRegistry()

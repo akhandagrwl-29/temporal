@@ -31,6 +31,8 @@ type Registry struct {
 	// rules holds the rules that SetRules set, nil when there are none. Executions read it without
 	// a lock; SetRules replaces it whole.
 	rules atomic.Pointer[ruleList]
+
+	configured atomic.Bool
 }
 
 // NewRegistry creates a new failpoint registry for testing.
@@ -123,6 +125,9 @@ func (r *Registry) Set[F Handle](fp F, matcher Matcher) (remove func()) {
 	}
 	next[key] = regs
 	r.failpoints.Store(&next)
+	if (key.kind == kindSwitch || key.kind == kindFault) && !r.configured.Load() {
+		r.configured.Store(true)
+	}
 	if replaced != nil {
 		replaced.Disable()
 	}
@@ -190,6 +195,7 @@ func (r *Registry) SetRules(set RuleSet) error {
 		r.rules.Store(nil)
 	case !prev.sameAs(set):
 		r.rules.Store(newRuleList(set, prev))
+		r.configured.Store(true)
 	default:
 	}
 	return nil
@@ -220,4 +226,9 @@ func (r *Registry) fireRule(name string, scope Scope) bool {
 		}
 	}
 	return false
+}
+
+// Configured reports whether a switch, fault, or nonempty rule set has ever been installed.
+func (r *Registry) Configured() bool {
+	return r.configured.Load()
 }

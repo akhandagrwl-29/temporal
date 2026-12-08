@@ -6,18 +6,22 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.temporal.io/testx/failpoint"
 )
 
 type scopeID string
 
 var (
-	boolKey   = NewKey[bool, scopeID]()
-	intKey    = NewKey[int, scopeID]()
-	funcKey   = NewKey[func(), scopeID]()
-	globalKey = NewGlobalKey[int]()
+	boolKey      = NewKey[bool, scopeID]()
+	intKey       = NewKey[int, scopeID]()
+	funcKey      = NewKey[func(), scopeID]()
+	globalKey    = NewGlobalKey[int]()
+	failpointKey = failpoint.NewSwitch("testhooks.shared", "A test failpoint.")
 )
 
 func TestGet(t *testing.T) {
+	t.Parallel()
+
 	th := NewTestHooks()
 
 	t.Run("returns false for unset key", func(t *testing.T) {
@@ -54,6 +58,8 @@ func TestGet(t *testing.T) {
 }
 
 func TestCall(t *testing.T) {
+	t.Parallel()
+
 	th := NewTestHooks()
 
 	t.Run("does nothing for unset key", func(t *testing.T) {
@@ -71,6 +77,8 @@ func TestCall(t *testing.T) {
 }
 
 func TestSet(t *testing.T) {
+	t.Parallel()
+
 	th := NewTestHooks()
 
 	t.Run("values are isolated by scope", func(t *testing.T) {
@@ -139,6 +147,49 @@ func TestSet(t *testing.T) {
 		_, ok = Get(th, key, scope)
 		require.False(t, ok)
 	})
+}
+
+func TestSharedRegistry(t *testing.T) {
+	t.Parallel()
+
+	registry := failpoint.NewRegistry()
+	hooks := NewTestHooksOn(registry)
+	require.Same(t, registry, hooks.Registry())
+
+	fp := failpoint.New(failpointKey)
+	fp.On()
+	registry.Set(fp, failpoint.AnyScope)
+
+	cleanup := Set(hooks, globalKey, 42, GlobalScope)
+	t.Cleanup(cleanup)
+	value, ok := globalKey.failpoint.Execute(registry)
+	require.True(t, ok)
+	require.Equal(t, 42, value)
+
+	cleanup()
+	require.True(t, failpointKey.Trip(registry))
+}
+
+func TestHookKeysExcludedFromInventory(t *testing.T) {
+	t.Parallel()
+
+	err := failpoint.NewRegistry().SetRules(failpoint.RuleSet{
+		Rules: []failpoint.Rule{{Key: "testhooks.unknown"}},
+	})
+	require.ErrorContains(t, err, failpointKey.Name())
+	require.NotContains(t, err.Error(), globalKey.failpoint.Name())
+}
+
+func TestHooksDoNotConfigureRegistry(t *testing.T) {
+	t.Parallel()
+
+	registry := failpoint.NewRegistry()
+	t.Cleanup(Set(NewTestHooksOn(registry), globalKey, 42, GlobalScope))
+	require.False(t, registry.Configured())
+
+	remove := registry.Set(failpoint.New(failpointKey), failpoint.AnyScope)
+	remove()
+	require.True(t, registry.Configured())
 }
 
 func TestHookScopes(t *testing.T) {

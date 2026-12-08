@@ -18,6 +18,7 @@ const (
 	kindUnknown keyKind = iota
 	kindSwitch
 	kindFault
+	kindHook
 )
 
 type keyInfo struct {
@@ -101,7 +102,7 @@ func (k Switch) Trip(registry *Registry, scope ...ScopeValue) bool {
 		return false
 	}
 	if fp := lookupRegistered[bool](registry, k.registryKey(), scope); fp != nil {
-		on, _ := fp.execute(context.Background(), nil)
+		on, _, _ := fp.execute(context.Background(), nil)
 		return on
 	}
 	return registry.fireRule(k.name, scope)
@@ -138,7 +139,7 @@ func (k FaultKey) FailWith(ctx context.Context, registry *Registry, arg any, sco
 		return nil
 	}
 	if fp := lookupRegistered[error](registry, k.registryKey(), scope); fp != nil {
-		value, err := fp.execute(ctx, arg)
+		value, _, err := fp.execute(ctx, arg)
 		if err != nil {
 			return err
 		}
@@ -173,7 +174,41 @@ func declare(name, description string, kind keyKind, opts []KeyOption) {
 	declaredKeys[name] = info
 }
 
+// HookKey is the key of a test hook, a value that a test supplies to a call site.
+// Code other than testhooks should use a Switch or FaultKey.
+type HookKey[T any] struct {
+	keyBase
+}
+
+// NewHookKey creates a test hook key without declaring it for rules.
+func NewHookKey[T any](name string) HookKey[T] {
+	return HookKey[T]{keyBase{name: name}}
+}
+
+func (k HookKey[T]) registryKey() registryKey {
+	return registryKey{name: k.name, kind: kindHook}
+}
+
+func (k HookKey[T]) newHandle() *Failpoint[T] {
+	return &Failpoint[T]{key: k.registryKey()}
+}
+
+// Execute returns the configured value and true, or the zero value and false if no enabled
+// failpoint applies. It uses the same scope matching as Switch.Trip. Callbacks receive
+// context.Background(). Rules only fire switches.
+//
+// A nil Registry has no failpoints.
+func (k HookKey[T]) Execute(registry *Registry, scope ...ScopeValue) (value T, ok bool) {
+	if fp := lookupRegistered[T](registry, k.registryKey(), scope); fp != nil {
+		value, ok, _ = fp.execute(context.Background(), nil)
+	}
+	return value, ok
+}
+
 func lookupRegistered[T any](registry *Registry, key registryKey, scope Scope) *Failpoint[T] {
+	if registry == nil {
+		return nil
+	}
 	if fp, ok := registry.lookup(key, scope).(*Failpoint[T]); ok {
 		return fp
 	}

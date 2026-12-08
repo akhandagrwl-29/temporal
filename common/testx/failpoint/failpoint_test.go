@@ -435,6 +435,80 @@ func (s *failpointSuite) TestRelease() {
 	}
 }
 
+func (s *failpointSuite) TestHookExecute() {
+	key := failpoint.NewHookKey[string]("test.hook")
+	type result struct {
+		value string
+		ok    bool
+	}
+	for _, tc := range []struct {
+		name     string
+		value    string
+		scope    failpoint.Scope
+		disabled bool
+		want     result
+	}{
+		{
+			name:  "matching scope",
+			value: "configured",
+			scope: failpoint.Scope{tenant.Is("acme")},
+			want:  result{"configured", true},
+		},
+		{
+			name:  "configured zero value",
+			scope: failpoint.Scope{tenant.Is("acme")},
+			want:  result{"", true},
+		},
+		{
+			name:     "disabled",
+			value:    "configured",
+			scope:    failpoint.Scope{tenant.Is("acme")},
+			disabled: true,
+		},
+		{
+			name:  "scope does not match",
+			value: "configured",
+			scope: failpoint.Scope{tenant.Is("globex")},
+		},
+	} {
+		s.Run(tc.name, func(s *failpointSuite) {
+			registry := failpoint.NewRegistry()
+			fp := failpoint.New(key)
+			registry.Set(fp, tenant.Matches("acme"))
+
+			value, ok := key.Execute(registry, tenant.Is("acme"))
+			s.Equal(result{}, result{value, ok}, "a new failpoint is disabled")
+
+			fp.Return(tc.value)
+			if tc.disabled {
+				fp.Disable()
+			}
+			value, ok = key.Execute(registry, tc.scope...)
+			s.Equal(tc.want, result{value, ok})
+			var wantFires int64
+			if tc.want.ok {
+				wantFires = 1
+			}
+			fp.Disable()
+			s.Equal(wantFires, fp.TotalFires())
+		})
+	}
+	s.Run("nil registry", func(s *failpointSuite) {
+		value, ok := key.Execute(nil)
+		s.Equal(result{}, result{value, ok})
+	})
+	s.Run("callback", func(s *failpointSuite) {
+		registry, fp := registryWithFailpoint(key)
+		fp.Call(func(ctx context.Context) string {
+			s.Equal(context.Background(), ctx)
+			return "callback result"
+		})
+
+		value, ok := key.Execute(registry)
+		s.Equal(result{"callback result", true}, result{value, ok})
+	})
+}
+
 func (s *failpointSuite) TestTrip() {
 	type registration struct {
 		on       bool

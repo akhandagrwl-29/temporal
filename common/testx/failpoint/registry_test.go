@@ -127,25 +127,54 @@ func (s *registrySuite) TestLookupSpecificity() {
 	}
 }
 
-// A switch and a fault key can have the same name. Each one only sees its own registration.
-func (s *registrySuite) TestSwitchAndFaultWithSameName() {
+// A switch, a fault key and a hook key can have the same name. Each one only sees its own
+// registration.
+func (s *registrySuite) TestKindsWithSameNameAreIndependent() {
 	registry := failpoint.NewRegistry()
-	// A switch with the same name as the fault key, turned on.
-	switchKey := failpoint.UndeclaredSwitch(testFault.Name())
-	switchFP := failpoint.New(switchKey).On()
-	// The fault key is set to return an error.
-	faultFP := failpoint.New(testFault)
+	name := testFault.Name()
+	switchKey := failpoint.UndeclaredSwitch(name)
+	hookKey := failpoint.NewHookKey[string](name)
 	faultErr := errors.New("fault error")
+
+	// Only a hook is registered so far.
+	hookFP := failpoint.New(hookKey)
+	hookFP.Return("hook value")
+	registry.Set(hookFP, failpoint.AnyScope)
+	s.False(registry.Configured(), "a hook does not configure the registry")
+	s.NoError(testFault.Fail(s.Context(), registry))
+	s.False(switchKey.Trip(registry))
+
+	// Now add a switch that is on and a fault key that returns an error.
+	switchFP := failpoint.New(switchKey).On()
+	faultFP := failpoint.New(testFault)
 	faultFP.Return(faultErr)
 	registry.Set(switchFP, failpoint.AnyScope)
 	registry.Set(faultFP, failpoint.AnyScope)
-
 	// Each key finds its own failpoint.
 	s.Same(switchFP, registry.Get(switchKey, failpoint.AnyScope))
 	s.Same(faultFP, registry.Get(testFault, failpoint.AnyScope))
-	// Trip uses the switch. Fail uses the fault key.
+	s.Same(hookFP, registry.Get(hookKey, failpoint.AnyScope))
+	// Trip, Fail and Execute each use their own failpoint.
 	s.True(switchKey.Trip(registry))
 	s.ErrorIs(testFault.Fail(s.Context(), registry), faultErr)
+	value, ok := hookKey.Execute(registry)
+	s.Equal([2]any{"hook value", true}, [2]any{value, ok})
+
+	// Removing the switch does not affect the other kinds.
+	registry.Delete(switchKey, failpoint.AnyScope)
+	s.False(switchKey.Trip(registry))
+	s.ErrorIs(testFault.Fail(s.Context(), registry), faultErr)
+}
+
+func (s *registrySuite) TestNonemptyRulesConfigureRegistry() {
+	registry := failpoint.NewRegistry()
+	s.NoError(registry.SetRules(failpoint.RuleSet{}))
+	s.False(registry.Configured())
+
+	set := failpoint.RuleSet{Rules: []failpoint.Rule{{Key: "*"}}}
+	s.NoError(registry.SetRules(set))
+	s.True(registry.ClearRules(set))
+	s.True(registry.Configured())
 }
 
 func (s *registrySuite) TestSetRejectsNilAndEmptyKey() {
