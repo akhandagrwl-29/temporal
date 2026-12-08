@@ -24,14 +24,18 @@ import (
 	"go.temporal.io/server/common/definition"
 	"go.temporal.io/server/common/effect"
 	"go.temporal.io/server/common/log"
+	"go.temporal.io/server/common/metrics"
+	"go.temporal.io/server/common/metrics/metricstest"
 	"go.temporal.io/server/common/namespace"
 	serviceerrors "go.temporal.io/server/common/serviceerror"
 	"go.temporal.io/server/common/testing/protomock"
+	"go.temporal.io/server/service/history/configs"
 	historyi "go.temporal.io/server/service/history/interfaces"
 	"go.temporal.io/server/service/history/workflow"
 	"go.temporal.io/server/service/history/workflow/update"
 	"go.uber.org/mock/gomock"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func TestRequestIDLinkSelectionForDuplicates(t *testing.T) {
@@ -212,6 +216,8 @@ func TestApplyRequestCountsBufferedUpdates(t *testing.T) {
 			WorkflowTaskStartedEventId:     6,
 			WorkflowTaskWorkerControlQueue: "control-queue",
 			WorkflowTaskStartedClock:       &clockspb.VectorClock{ShardId: 1, Clock: 1},
+			WorkflowTaskStartedTime:        &timestamppb.Timestamp{Seconds: 100},
+			WorkflowTaskAttempt:            1,
 		}).AnyTimes()
 		ms.EXPECT().GetNamespaceEntry().Return(namespace.NewLocalNamespaceForTest(&persistencespb.NamespaceInfo{Name: "ns"}, nil, "")).AnyTimes()
 		ms.EXPECT().IsWorkflowCloseAttempted().Return(false).AnyTimes()
@@ -234,7 +240,11 @@ func TestApplyRequestCountsBufferedUpdates(t *testing.T) {
 	applyUpdate := func(t *testing.T, registry update.Registry, ms historyi.MutableState, id string) *Updater {
 		req := createUpdateRequest(id)
 		req.Request.Request.Input = &updatepb.Input{Name: "update"}
-		updater := &Updater{req: req}
+		shard := historyi.NewMockShardContext(gomock.NewController(t))
+		shard.EXPECT().GetConfig().Return(&configs.Config{
+			WorkflowHeartbeatNotificationRolloutPercent: func(string) int { return 100 },
+		}).AnyTimes()
+		updater := &Updater{shardCtx: shard, req: req}
 		action, err := updater.ApplyRequest(context.Background(), registry, ms)
 		require.NoError(t, err)
 		require.True(t, action.Noop)
@@ -283,6 +293,67 @@ func TestApplyRequestCountsBufferedUpdates(t *testing.T) {
 		require.False(t, duplicate.bufferedForWorkflowHeartbeatNotification)
 		require.Nil(t, duplicate.whnNotification)
 	})
+}
+
+func TestPrepareWorkflowHeartbeatNotificationWithoutNotification(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		rolloutPercent int
+		controlQueue   string
+		wantResult     string
+	}{
+		{name: "rollout disabled"},
+		{name: "unsupported worker", rolloutPercent: 100, wantResult: "whn_not_supported"},
+		{name: "missing started clock", rolloutPercent: 100, controlQueue: "control-queue", wantResult: "unable_to_build_whn"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctrl := gomock.NewController(t)
+			ms := historyi.NewMockMutableState(ctrl)
+			ms.EXPECT().GetNamespaceEntry().Return(namespace.NewLocalNamespaceForTest(&persistencespb.NamespaceInfo{Name: "ns"}, nil, ""))
+			shard := historyi.NewMockShardContext(ctrl)
+			shard.EXPECT().GetConfig().Return(&configs.Config{
+				WorkflowHeartbeatNotificationRolloutPercent: func(string) int { return tc.rolloutPercent },
+			})
+			handler := metricstest.NewCaptureHandler()
+			capture := handler.StartCapture()
+			defer handler.StopCapture(capture)
+			shard.EXPECT().GetMetricsHandler().Return(handler) // Handle records the buffered input metrics.
+			if tc.rolloutPercent > 0 {
+				ms.EXPECT().GetExecutionInfo().Return(&persistencespb.WorkflowExecutionInfo{
+					WorkflowTaskStartedEventId:     6,
+					WorkflowTaskWorkerControlQueue: tc.controlQueue,
+				})
+				shard.EXPECT().GetMetricsHandler().Return(handler) // Prepare records the result metric.
+			}
+			if tc.controlQueue != "" {
+				ms.EXPECT().GetWorkflowKey().Return(definition.NewWorkflowKey("ns-id", "wf-id", "run-id"))
+				logger := log.NewMockLogger(ctrl)
+				shard.EXPECT().GetLogger().Return(logger)
+				logger.EXPECT().Warn("WHN: Unable to prepare workflow heartbeat notification", gomock.Any())
+			}
+			updater := &Updater{
+				shardCtx:                                 shard,
+				req:                                      createUpdateRequest("update"),
+				bufferedForWorkflowHeartbeatNotification: true,
+				firstBufferedForWorkflowHeartbeatNotification: true,
+			}
+
+			updater.prepareWorkflowHeartbeatNotification(ms)
+			require.Nil(t, updater.whnNotification)
+			updater.handleWorkflowHeartbeatNotification(t.Context(), "ns")
+
+			recordings := capture.SnapshotMetric(metrics.WorkflowHeartbeatNotificationResults.Name())
+			require.Empty(t, capture.SnapshotMetric(metrics.WorkflowHeartbeatNotificationDeliveryLatency.Name()))
+			if tc.wantResult == "" {
+				require.Empty(t, recordings)
+				return
+			}
+			require.Len(t, recordings, 1)
+			require.Equal(t, map[string]string{"namespace": "ns", "event_type": "UpdateAdmitted", "result": tc.wantResult}, recordings[0].Tags)
+		})
+	}
 }
 
 func TestApplyRequest_MarksNewUpdateWithNexusContext(t *testing.T) {

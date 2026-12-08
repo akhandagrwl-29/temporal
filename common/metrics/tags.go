@@ -293,6 +293,16 @@ func EventTypeTag(value string) Tag {
 	return Tag{Key: eventType, Value: value}
 }
 
+// WorkflowHeartbeatNotificationUnableToBuildTag marks a failed notification construction.
+func WorkflowHeartbeatNotificationUnableToBuildTag() Tag {
+	return Tag{Key: "result", Value: "unable_to_build_whn"}
+}
+
+// WorkflowHeartbeatNotificationNotSupportedTag marks a worker without a control queue.
+func WorkflowHeartbeatNotificationNotSupportedTag() Tag {
+	return Tag{Key: "result", Value: "whn_not_supported"}
+}
+
 // Returns a new service role tag.
 func ServiceRoleTag(value string) Tag {
 	if len(value) == 0 {

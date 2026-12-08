@@ -501,9 +501,11 @@ func (s *mutableStateSuite) TestSyncExecutionInfoReplicatesWorkflowTaskStartedCl
 
 	s.NoError(s.mutableState.syncExecutionInfo(s.mutableState.executionInfo, incoming, false))
 
-	sourceToken := RebuildCurrentWorkflowTaskToken(key, incoming)
-	s.NotNil(sourceToken)
-	protorequire.ProtoEqual(s.T(), sourceToken, RebuildCurrentWorkflowTaskToken(key, s.mutableState.GetExecutionInfo()))
+	sourceToken, err := RebuildCurrentWorkflowTaskToken(key, incoming)
+	s.NoError(err)
+	replicatedToken, err := RebuildCurrentWorkflowTaskToken(key, s.mutableState.GetExecutionInfo())
+	s.NoError(err)
+	protorequire.ProtoEqual(s.T(), sourceToken, replicatedToken)
 }
 
 func (s *mutableStateSuite) TestWorkflowTaskStartedClockLostOnEventReplication() {
@@ -528,7 +530,9 @@ func (s *mutableStateSuite) TestWorkflowTaskStartedClockLostOnEventReplication()
 	s.NoError(err)
 	s.NotNil(s.mutableState.GetStartedWorkflowTask())
 	s.Nil(wft.StartedClock)
-	s.Nil(RebuildCurrentWorkflowTaskToken(s.mutableState.GetWorkflowKey(), s.mutableState.GetExecutionInfo()))
+	token, err := RebuildCurrentWorkflowTaskToken(s.mutableState.GetWorkflowKey(), s.mutableState.GetExecutionInfo())
+	s.ErrorContains(err, "workflow task started clock is missing")
+	s.Nil(token)
 }
 
 func (s *mutableStateSuite) TestWorkflowTaskWorkerControlQueueLifecycle() {

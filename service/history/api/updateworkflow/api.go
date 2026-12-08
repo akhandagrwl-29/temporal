@@ -134,8 +134,43 @@ func (u *Updater) handleWorkflowHeartbeatNotification(ctx context.Context, names
 
 	if u.firstBufferedForWorkflowHeartbeatNotification {
 		metrics.WorkflowHeartbeatNotificationEstimatedFirstBufferedInput.With(handler).Record(1)
-		workflow.SendWorkflowHeartbeatNotification(ctx, u.shardCtx, u.whnNotification)
+		if u.whnNotification != nil {
+			workflow.SendWorkflowHeartbeatNotification(ctx, u.shardCtx, u.whnNotification)
+		}
 	}
+}
+
+func (u *Updater) prepareWorkflowHeartbeatNotification(ms historyi.MutableState) {
+	if !u.firstBufferedForWorkflowHeartbeatNotification {
+		return
+	}
+	u.whnNotification = nil
+	namespaceName := u.req.GetRequest().GetNamespace()
+	if namespaceEntry := ms.GetNamespaceEntry(); namespaceEntry != nil && namespaceEntry.Name() != "" {
+		namespaceName = namespaceEntry.Name().String()
+	}
+	if !workflow.IsWorkflowHeartbeatNotificationEnabled(u.shardCtx, namespaceName, u.wfKey.WorkflowID) {
+		return
+	}
+	notification, err := workflow.BuildWorkflowHeartbeatNotification(ms, workflow.WorkflowHeartbeatNotificationUpdateAdmittedMetricTag)
+	if err != nil {
+		metrics.WorkflowHeartbeatNotificationResults.With(u.shardCtx.GetMetricsHandler()).Record(1,
+			metrics.NamespaceTag(namespaceName),
+			metrics.EventTypeTag(workflow.WorkflowHeartbeatNotificationUpdateAdmittedMetricTag),
+			metrics.WorkflowHeartbeatNotificationUnableToBuildTag(),
+		)
+		u.shardCtx.GetLogger().Warn("WHN: Unable to prepare workflow heartbeat notification", tag.Error(err))
+		return
+	}
+	if notification == nil {
+		metrics.WorkflowHeartbeatNotificationResults.With(u.shardCtx.GetMetricsHandler()).Record(1,
+			metrics.NamespaceTag(namespaceName),
+			metrics.EventTypeTag(workflow.WorkflowHeartbeatNotificationUpdateAdmittedMetricTag),
+			metrics.WorkflowHeartbeatNotificationNotSupportedTag(),
+		)
+		return
+	}
+	u.whnNotification = notification
 }
 
 func (u *Updater) ApplyRequest(
@@ -147,12 +182,7 @@ func (u *Updater) ApplyRequest(
 	if err != nil {
 		return nil, err
 	}
-	if u.firstBufferedForWorkflowHeartbeatNotification {
-		u.whnNotification, err = workflow.NewWorkflowHeartbeatNotification(ms, workflow.WorkflowHeartbeatNotificationUpdateAdmittedMetricTag)
-		if err != nil {
-			u.shardCtx.GetLogger().Error("WHN: Unable to prepare workflow heartbeat notification", tag.Error(err))
-		}
-	}
+	u.prepareWorkflowHeartbeatNotification(ms)
 	u.nexusSerializationContext = common.CloneProto(u.upd.NexusSerializationContext())
 	// Capture the anticipated link for the response after the request has been applied.
 	// If the request itself fails/is rejected, OnSuccess will link to the workflow itself instead.
