@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"go.temporal.io/testx/failpoint"
 )
@@ -113,9 +114,15 @@ func (s *rulesSuite) TestErrorRuleValidation() {
 func (s *rulesSuite) TestRuleKindFilteringAndRegistrationPrecedence() {
 	alwaysSwitch := failpoint.Rule{Key: "*", ActivationProbability: 1, Probability: 1}
 	alwaysError := errorRule("*", failpoint.ErrorChoice{Err: errBoom, Probability: 1})
+	const delay = time.Second
+	alwaysDelay := failpoint.Rule{
+		Key: "*", ActivationProbability: 1, Probability: 1,
+		Delay: &failpoint.DelayRange{Min: delay, Max: delay},
+	}
 	type outcome struct {
 		switchOn bool
 		err      error
+		delay    time.Duration
 	}
 	for _, tc := range []struct {
 		name     string
@@ -127,38 +134,49 @@ func (s *rulesSuite) TestRuleKindFilteringAndRegistrationPrecedence() {
 	}{
 		{name: "switch rule only", rules: []failpoint.Rule{alwaysSwitch}, want: outcome{switchOn: true}},
 		{name: "error rule only", rules: []failpoint.Rule{alwaysError}, want: outcome{err: errBoom}},
-		{name: "switch rule before error rule", rules: []failpoint.Rule{alwaysSwitch, alwaysError}, want: outcome{true, errBoom}},
-		{name: "error rule before switch rule", rules: []failpoint.Rule{alwaysError, alwaysSwitch}, want: outcome{true, errBoom}},
+		{name: "delay rule only", rules: []failpoint.Rule{alwaysDelay}, want: outcome{delay: delay}},
+		{name: "switch rule before delay rule", rules: []failpoint.Rule{alwaysSwitch, alwaysDelay}, want: outcome{switchOn: true, delay: delay}},
+		{name: "delay rule before switch rule", rules: []failpoint.Rule{alwaysDelay, alwaysSwitch}, want: outcome{switchOn: true, delay: delay}},
+		{name: "disabled fault registration overrides delay rule", rules: []failpoint.Rule{alwaysDelay}, register: true, tenant: "acme"},
+		{name: "switch rule before error rule", rules: []failpoint.Rule{alwaysSwitch, alwaysError}, want: outcome{switchOn: true, err: errBoom}},
+		{name: "error rule before switch rule", rules: []failpoint.Rule{alwaysError, alwaysSwitch}, want: outcome{switchOn: true, err: errBoom}},
 		{name: "disabled registrations apply", rules: []failpoint.Rule{alwaysSwitch, alwaysError}, register: true, tenant: "acme"},
 		{
 			name: "enabled registrations apply", rules: []failpoint.Rule{{Key: "*"}, alwaysError},
-			register: true, enabled: true, tenant: "acme", want: outcome{true, errBang},
+			register: true, enabled: true, tenant: "acme", want: outcome{switchOn: true, err: errBang},
 		},
 		{
 			name: "registrations in another scope", rules: []failpoint.Rule{alwaysSwitch, alwaysError},
-			register: true, tenant: "globex", want: outcome{true, errBoom},
+			register: true, tenant: "globex", want: outcome{switchOn: true, err: errBoom},
 		},
 	} {
 		s.Run(tc.name, func(s *rulesSuite) {
-			registry := s.newRulesRegistry(1, tc.rules...)
-			if tc.register {
-				switchFP, faultFP := failpoint.New(testSwitch), failpoint.New(errorRuleKey)
-				if tc.enabled {
-					switchFP.On()
-					faultFP.Return(errBang)
+			s.Synctest(func(s *rulesSuite) {
+				registry := s.newRulesRegistry(1, tc.rules...)
+				if tc.register {
+					switchFP, faultFP := failpoint.New(testSwitch), failpoint.New(errorRuleKey)
+					if tc.enabled {
+						switchFP.On()
+						faultFP.Return(errBang)
+					}
+					registry.Set(switchFP, tenant.Matches("acme"))
+					registry.Set(faultFP, tenant.Matches("acme"))
 				}
-				registry.Set(switchFP, tenant.Matches("acme"))
-				registry.Set(faultFP, tenant.Matches("acme"))
-			}
-			scope := tenant.Is(tc.tenant)
-			s.Equal(tc.want, outcome{testSwitch.Trip(registry, scope), errorRuleKey.FailWith(s.Context(), registry, nil, scope)})
-			s.False(noChaosSwitch.Trip(registry, scope))
-			s.NoError(noChaosFault.Fail(s.Context(), registry, scope))
-			s.False(failpoint.Switch{}.Trip(registry, scope))
-			s.NoError(failpoint.FaultKey{}.Fail(s.Context(), registry, scope))
-			_, fired := failpoint.NewHookKey[error](errorRuleKey.Name()).Execute(registry, scope)
-			s.False(fired)
-			s.False(failpoint.UndeclaredSwitch(errorRuleKey.Name()).Trip(registry, scope))
+				scope := tenant.Is(tc.tenant)
+				switchOn := testSwitch.Trip(registry, scope)
+				start := time.Now()
+				err := errorRuleKey.FailWith(s.Context(), registry, nil, scope)
+				s.Equal(tc.want, outcome{switchOn: switchOn, err: err, delay: time.Since(start)})
+				start = time.Now()
+				s.False(noChaosSwitch.Trip(registry, scope))
+				s.NoError(noChaosFault.Fail(s.Context(), registry, scope))
+				s.False(failpoint.Switch{}.Trip(registry, scope))
+				s.NoError(failpoint.FaultKey{}.Fail(s.Context(), registry, scope))
+				_, fired := failpoint.NewHookKey[error](errorRuleKey.Name()).Execute(registry, scope)
+				s.False(fired)
+				s.False(failpoint.UndeclaredSwitch(errorRuleKey.Name()).Trip(registry, scope))
+				s.Zero(time.Since(start))
+			})
 		})
 	}
 }

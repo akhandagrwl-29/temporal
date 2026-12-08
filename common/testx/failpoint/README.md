@@ -171,13 +171,13 @@ err := registry.SetRules(failpoint.RuleSet{
 ```
 
 - `Key` is a declared key name or a pattern in which `*` matches any text. Rules with `Errors`
-  select fault keys. Rules without `Errors` select switches. An exact key must match the rule's kind.
+  or `Delay` select fault keys. Other rules select switches. An exact key must match the rule's key kind.
   A pattern never matches a `NoChaos` key, and a rule that names one is an error. A pattern that
   matches no key is valid.
 - `Scope` requires an execution to report all the pairs in its `Matcher`.
 - `ActivationProbability` is the chance that a matching key is on. It is decided once per key and
   rule, until the rule or the seed changes.
-- `Probability` is the chance that an execution of an activated switch fires.
+- `Probability` is the chance that a switch or delay rule fires on an execution of an activated key.
 - `Errors` lists `ErrorChoice{Err, Probability}` values in draw order. Leave the rule's
   `Probability` at 0. Each execution of an activated fault key draws once and returns the first
   error whose cumulative probability exceeds the draw. Unassigned probability yields no error.
@@ -185,7 +185,7 @@ err := registry.SetRules(failpoint.RuleSet{
   and unique by Go equality.
 - The first rule that matches the key and the scope decides, even if it did not activate the key.
   A rule with an activation probability of 0 keeps a key out of the rules after it. An earlier
-  rule shadows a later rule of the same kind if it covers the later rule's keys and the later
+  rule shadows a later rule for the same key kind if it covers the later rule's keys and the later
   scope contains all the earlier scope's pairs. A shadowed rule is an error, so put the specific
   rule first.
 
@@ -230,7 +230,7 @@ err = registry.SetRules(set)
 ```
 
 - A `failpoint.Rule` with an unset probability has probability 0. In the data form, `RuleSpec`,
-  `activationProbability` is required for every rule and `probability` is required for switch rules.
+  `activationProbability` is required for every rule and `probability` is required for switch and delay rules.
 - An error rule uses a nonempty `errors` map instead of `probability`. Each name comes from the
   catalog passed to `Resolve` and has a numeric weight. Choices are drawn in sorted name order.
 - `scope` maps dimension names to nonempty values. The caller supplies the dimensions
@@ -241,3 +241,22 @@ err = registry.SetRules(set)
 
 Temporal Server call sites report the namespace ID. In `testing.failpointRules`, use
 `scope: {namespaceID: <id>}` to limit a rule to that namespace.
+
+### Delay rules
+
+A delay rule makes `Fail` wait for a duration sampled uniformly from the inclusive `Delay` range.
+It returns nil when the wait completes or `ctx.Err()` if the context ends first.
+
+In the data form, use duration strings for `delay.min` and `delay.max`. The minimum defaults to
+zero and must be nonnegative. The maximum must be positive and at least the minimum. Omit `errors`
+on a delay rule.
+
+This entry in `testing.failpointRules` delays replication sends for one namespace and destination.
+
+```yaml
+- key: replication.sendDelay
+  scope: {namespaceID: "<id>", remoteCluster: cluster-b}
+  activationProbability: 1
+  probability: 1
+  delay: {max: "10s"}
+```

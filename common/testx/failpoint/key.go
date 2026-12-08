@@ -126,7 +126,7 @@ func (k FaultKey) newHandle() *Failpoint[error] {
 }
 
 // Fail returns the configured error, or nil if no error is injected. When no registered failpoint
-// applies, the first matching rule decides. A block or pause interrupted by ctx returns ctx.Err().
+// applies, the first matching rule decides. A wait interrupted by ctx returns ctx.Err().
 // A nil Registry has no failpoints or rules.
 func (k FaultKey) Fail(ctx context.Context, registry *Registry, scope ...ScopeValue) error {
 	return k.FailWith(ctx, registry, nil, scope...)
@@ -145,7 +145,11 @@ func (k FaultKey) FailWith(ctx context.Context, registry *Registry, arg any, sco
 		}
 		return value
 	}
-	return registry.fireRule(key, scope).err
+	result := registry.fireRule(key, scope)
+	if result.delay > 0 {
+		return (actionConfig[error]{action: ActionPause, duration: result.delay}).holdUntilReleased(ctx)
+	}
+	return result.err
 }
 
 func declare(name, description string, kind keyKind, opts []KeyOption) {

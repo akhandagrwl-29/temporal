@@ -178,12 +178,12 @@ func (r *Registry) compareAndDelete(key registryKey, matcher Matcher, expected *
 // key after a pattern that matches it, since it could never fire.
 //
 // SetRules changes nothing and returns an error if a rule is invalid. An exact key must be declared
-// and match the rule's kind. Rules of the same kind cannot share a key and scope. A pattern that
-// matches no key is valid. An empty RuleSet clears the rules.
+// and match the rule's key kind. Rules for the same key kind cannot share a key and scope.
+// A pattern that matches no key is valid. An empty RuleSet clears the rules.
 //
 // A rule equal to one in the previous list keeps its execution counters, unless the seed changes.
 // Any other rule starts with fresh counters and fresh activation decisions. SetRules copies
-// installed rules' Errors slices.
+// installed rules' Errors slices and Delay ranges.
 func (r *Registry) SetRules(set RuleSet) error {
 	if err := set.validate(); err != nil {
 		return err

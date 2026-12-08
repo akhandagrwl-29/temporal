@@ -4192,10 +4192,10 @@ WorkerActivitiesPerSecond, MaxConcurrentActivityTaskPollers.
 
 	TestingFailpointRules = NewGlobalTypedSettingWithConverter(
 		"testing.failpointRules",
-		// Only decodes: resolving needs the catalog of persistence errors, which this package cannot import.
+		// The failpoint rules module resolves and validates the decoded rules.
 		failpoint.DecodeRules,
 		failpoint.RuleSetSpec{},
-		`testing.failpointRules configures switch rules on servers with failpoints enabled.
+		`testing.failpointRules configures rules for servers with failpoints enabled. Rules can fire switches or supply errors or delays to fault keys.
 Invalid rules prevent startup when failpoints are enabled. Invalid updates leave the previous rules in place.`,
 	)
 )

@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 )
 
 type keyName string
@@ -56,7 +57,7 @@ func (s RuleSet) validate() error {
 			return err
 		}
 		for _, earlier := range rules[:n] {
-			if earlier.Key == rule.Key && earlier.Scope.Equal(rule.Scope) && earlier.valueType() == rule.valueType() {
+			if earlier.Key == rule.Key && earlier.Scope.Equal(rule.Scope) && earlier.valueType().keyKind() == rule.valueType().keyKind() {
 				return fmt.Errorf("duplicate failpoint rule for key %q with scope %s and the same kind", rule.Key, rule.Scope)
 			}
 			if earlier.shadows(rule) {
@@ -95,18 +96,24 @@ type ErrorChoice struct {
 	Probability float64
 }
 
+// DelayRange is an inclusive range sampled uniformly at nanosecond resolution.
+type DelayRange struct {
+	Min, Max time.Duration
+}
+
 type ruleValueType uint8
 
 const (
 	ruleSwitch ruleValueType = iota
 	ruleError
+	ruleDelay
 )
 
 func (t ruleValueType) keyKind() keyKind {
 	switch t {
 	case ruleSwitch:
 		return kindSwitch
-	case ruleError:
+	case ruleError, ruleDelay:
 		return kindFault
 	default:
 		return kindUnknown
@@ -114,10 +121,10 @@ func (t ruleValueType) keyKind() keyKind {
 }
 
 // Rule fires matching keys at random. First a key is activated with ActivationProbability, once per
-// key and rule. Each execution of an activated key then draws against Probability or Errors. Both
-// draws depend only on the seed, the key name and the execution number, so a seed replays the same decisions.
+// key and rule. Each execution of an activated key then draws against Probability or Errors.
+// All draws depend only on the seed, the key name and the execution number.
 type Rule struct {
-	// Key selects switches, or fault keys when Errors has choices. A pattern never matches a key
+	// Key selects switches, or fault keys when Errors or Delay is set. A pattern never matches a key
 	// declared NoChaos, and a rule that names one is an error.
 	Key KeyPattern
 	// Scope selects the executions the rule applies to. The zero Matcher selects all of them.
@@ -125,14 +132,19 @@ type Rule struct {
 	// ActivationProbability is the probability, in [0, 1], that a matching key is activated. The draw
 	// is per key name and rule, and holds until the rule or the seed changes.
 	ActivationProbability float64
-	// Probability is the probability, in [0, 1], that an activated switch fires. It must be zero
-	// when Errors has choices.
+	// Probability is the probability, in [0, 1], that an activated switch or delay rule fires.
+	// It must be zero when Errors has choices.
 	Probability float64
 	// Errors lists choices in draw order. Unassigned probability yields no error.
 	Errors []ErrorChoice
+	// Delay makes this a delay rule. It cannot be combined with Errors.
+	Delay *DelayRange
 }
 
 func (r Rule) valueType() ruleValueType {
+	if r.Delay != nil {
+		return ruleDelay
+	}
 	if len(r.Errors) > 0 {
 		return ruleError
 	}
@@ -154,10 +166,29 @@ func (r Rule) validate() error {
 			return fmt.Errorf("failpoint rule probability %v for key %q is not in [0, 1]", p, r.Key)
 		}
 	}
-	if valueType == ruleError {
+	switch valueType {
+	case ruleError:
 		return r.validateErrors()
+	case ruleDelay:
+		return r.validateDelay()
+	default:
+		return nil
 	}
-	return nil
+}
+
+func (r Rule) validateDelay() error {
+	switch {
+	case len(r.Errors) > 0:
+		return fmt.Errorf("failpoint rule for key %q cannot combine Delay with Errors", r.Key)
+	case r.Delay.Min < 0:
+		return fmt.Errorf("failpoint rule delay for key %q: minimum must be nonnegative", r.Key)
+	case r.Delay.Max <= 0:
+		return fmt.Errorf("failpoint rule delay for key %q: maximum must be positive", r.Key)
+	case r.Delay.Max < r.Delay.Min:
+		return fmt.Errorf("failpoint rule delay for key %q: maximum must be at least the minimum", r.Key)
+	default:
+		return nil
+	}
 }
 
 // maxErrorSum tolerates rounding of probabilities that add up to 1.
@@ -228,10 +259,12 @@ func isComparableValue(value reflect.Value) bool {
 	return true
 }
 
-// Equal compares rules, including the order of their error choices. Incomparable errors are unequal.
+// Equal compares rules, including delay ranges and the order of their error choices.
+// Incomparable errors are unequal.
 func (r Rule) Equal(other Rule) bool {
 	return r.Key == other.Key && r.Scope.Equal(other.Scope) &&
 		r.ActivationProbability == other.ActivationProbability && r.Probability == other.Probability &&
+		(r.Delay == other.Delay || (r.Delay != nil && other.Delay != nil && *r.Delay == *other.Delay)) &&
 		slices.EqualFunc(r.Errors, other.Errors, func(a, b ErrorChoice) bool {
 			return isComparableValue(reflect.ValueOf(a.Err)) && isComparableValue(reflect.ValueOf(b.Err)) && a == b
 		})
@@ -241,5 +274,6 @@ func (r Rule) Equal(other Rule) bool {
 // is conservative: it compares key patterns as text, which finds a pattern before an exact name and
 // a pattern before a narrower one, and it does not find every case.
 func (r Rule) shadows(later Rule) bool {
-	return r.valueType() == later.valueType() && r.Key.matches(keyName(later.Key)) && r.Scope.subsetOf(later.Scope)
+	return r.valueType().keyKind() == later.valueType().keyKind() &&
+		r.Key.matches(keyName(later.Key)) && r.Scope.subsetOf(later.Scope)
 }
