@@ -101,7 +101,7 @@ func (a *applier) applyValue(raw any) error {
 	if err != nil {
 		return err
 	}
-	set, err := spec.Resolve(failpointscope.RuleDimensions, a.seedOf(spec, len(spec.Rules) > 0))
+	set, err := spec.Resolve(failpointscope.RuleDimensions, a.seedOf(spec, len(spec.Rules) > 0), nil)
 	if err != nil {
 		return err
 	}

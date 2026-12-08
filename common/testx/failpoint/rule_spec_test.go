@@ -274,7 +274,7 @@ func (s *specSuite) TestResolve() {
 			if dims == nil {
 				dims = dimensions
 			}
-			got, err := failpoint.RuleSetSpec{Seed: tc.seed, Rules: tc.rules}.Resolve(dims, fallbackSeed)
+			got, err := failpoint.RuleSetSpec{Seed: tc.seed, Rules: tc.rules}.Resolve(dims, fallbackSeed, nil)
 			if tc.wantErr != "" {
 				s.ErrorContains(err, tc.wantErr)
 				return
@@ -296,7 +296,7 @@ func (s *specSuite) TestResolveFiveDimensions() {
 		Key: "spec.*", Scope: scope, ActivationProbability: one, Probability: one,
 	}}}
 
-	got, err := spec.Resolve(dimensions, 7)
+	got, err := spec.Resolve(dimensions, 7, nil)
 	s.NoError(err)
 	s.Equal("cluster=c1 and method=Get and region=eu and tenant=a and zone=z1", got.Rules[0].Scope.String())
 }

@@ -98,14 +98,12 @@ func (k Switch) newHandle() *SwitchFailpoint {
 //
 // A nil Registry has no failpoints and no rules.
 func (k Switch) Trip(registry *Registry, scope ...ScopeValue) bool {
-	if registry == nil {
-		return false
-	}
-	if fp := lookupRegistered[bool](registry, k.registryKey(), scope); fp != nil {
+	key := k.registryKey()
+	if fp := lookupRegistered[bool](registry, key, scope); fp != nil {
 		on, _, _ := fp.execute(context.Background(), nil)
 		return on
 	}
-	return registry.fireRule(k.name, scope)
+	return registry.fireRule(key, scope).fired
 }
 
 // FaultKey is the key of a failpoint that can inject an error or hold an execution.
@@ -127,8 +125,9 @@ func (k FaultKey) newHandle() *Failpoint[error] {
 	return &Failpoint[error]{key: k.registryKey()}
 }
 
-// Fail returns the configured error, or nil if no error is injected. A block or pause
-// interrupted by ctx returns ctx.Err(). A nil Registry has no failpoints.
+// Fail returns the configured error, or nil if no error is injected. When no registered failpoint
+// applies, the first matching rule decides. A block or pause interrupted by ctx returns ctx.Err().
+// A nil Registry has no failpoints or rules.
 func (k FaultKey) Fail(ctx context.Context, registry *Registry, scope ...ScopeValue) error {
 	return k.FailWith(ctx, registry, nil, scope...)
 }
@@ -138,14 +137,15 @@ func (k FaultKey) FailWith(ctx context.Context, registry *Registry, arg any, sco
 	if registry == nil {
 		return nil
 	}
-	if fp := lookupRegistered[error](registry, k.registryKey(), scope); fp != nil {
+	key := k.registryKey()
+	if fp := lookupRegistered[error](registry, key, scope); fp != nil {
 		value, _, err := fp.execute(ctx, arg)
 		if err != nil {
 			return err
 		}
 		return value
 	}
-	return nil
+	return registry.fireRule(key, scope).err
 }
 
 func declare(name, description string, kind keyKind, opts []KeyOption) {
@@ -195,7 +195,7 @@ func (k HookKey[T]) newHandle() *Failpoint[T] {
 
 // Execute returns the configured value and true, or the zero value and false if no enabled
 // failpoint applies. It uses the same scope matching as Switch.Trip. Callbacks receive
-// context.Background(). Rules only fire switches.
+// context.Background(). Rules never fire hook keys.
 //
 // A nil Registry has no failpoints.
 func (k HookKey[T]) Execute(registry *Registry, scope ...ScopeValue) (value T, ok bool) {

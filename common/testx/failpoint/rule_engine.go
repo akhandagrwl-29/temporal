@@ -12,9 +12,9 @@ import (
 type ruleList struct {
 	seed  uint64
 	rules []*ruleState
-	// byName caches the matching rules per key name. It is unbounded: key names come from code, never
+	// byKey caches the matching rules per key. It is unbounded: key names come from code, never
 	// from request data such as an HTTP path.
-	byName syncMap[keyName, []candidate]
+	byKey syncMap[registryKey, []candidate]
 }
 
 // newRuleList returns the list of set. A rule that equals one of prev keeps its state, unless the
@@ -26,6 +26,7 @@ func newRuleList(set RuleSet, prev *ruleList) *ruleList {
 			next.rules[i] = kept
 			continue
 		}
+		rule.Errors = slices.Clone(rule.Errors)
 		next.rules[i] = &ruleState{Rule: rule}
 	}
 	return next
@@ -33,35 +34,55 @@ func newRuleList(set RuleSet, prev *ruleList) *ruleList {
 
 func (l *ruleList) sameAs(set RuleSet) bool {
 	return l != nil && l.seed == set.Seed &&
-		slices.EqualFunc(l.rules, set.Rules, func(s *ruleState, rule Rule) bool { return s.Rule.Equal(rule) })
+		slices.EqualFunc(l.rules, set.Rules, func(s *ruleState, rule Rule) bool { return s.Equal(rule) })
 }
 
 func (l *ruleList) find(seed uint64, rule Rule) *ruleState {
 	if l == nil || l.seed != seed {
 		return nil
 	}
-	if i := slices.IndexFunc(l.rules, func(s *ruleState) bool { return s.Rule.Equal(rule) }); i >= 0 {
+	if i := slices.IndexFunc(l.rules, func(s *ruleState) bool { return s.Equal(rule) }); i >= 0 {
 		return l.rules[i]
 	}
 	return nil
 }
 
-func (l *ruleList) candidates(name keyName) []candidate {
-	if cs, ok := l.byName.load(name); ok {
+func (l *ruleList) candidates(key registryKey) []candidate {
+	if cs, ok := l.byKey.load(key); ok {
 		return cs
 	}
 	keysMu.Lock()
-	noChaos := declaredKeys[string(name)].noChaos
+	info, declared := declaredKeys[key.name]
 	keysMu.Unlock()
+	if info.noChaos || (declared && info.kind != key.kind) {
+		return nil
+	}
+	name := keyName(key.name)
 	var cs []candidate
 	for _, rule := range l.rules {
-		if !rule.Key.matches(name) || (noChaos && !rule.Key.exact()) {
+		if rule.valueType().keyKind() != key.kind || !rule.Key.matches(name) {
 			continue
 		}
 		cs = append(cs, candidate{rule: rule, key: rule.keyState(l.seed, name)})
 	}
-	cs, _ = l.byName.loadOrStore(name, cs)
+	cs, _ = l.byKey.loadOrStore(key, cs)
 	return cs
+}
+
+// fireRule returns the result of the first rule that matches the key and the scope.
+func (r *Registry) fireRule(key registryKey, scope Scope) ruleResult {
+	// A zero key has no name, which a pattern would otherwise match.
+	if r == nil || key.name == "" {
+		return ruleResult{}
+	}
+	if list := r.rules.Load(); list != nil {
+		for _, c := range list.candidates(key) {
+			if c.rule.Scope.matches(scope) {
+				return c.fire(list.seed, scope)
+			}
+		}
+	}
+	return ruleResult{}
 }
 
 // ruleState is a rule with its state. The state lasts until the rule or the seed changes: a new
@@ -102,12 +123,31 @@ type candidate struct {
 	key  *keyState
 }
 
-func (c candidate) fire(seed uint64, scope Scope) bool {
+type ruleResult struct {
+	fired bool
+	err   error
+}
+
+func (c candidate) fire(seed uint64, scope Scope) ruleResult {
 	if !c.key.activated {
-		return false
+		return ruleResult{}
 	}
 	n := c.key.counter(scope).Add(1)
-	return draw(seed, c.key.nameMix, n) < c.rule.Probability
+	d := draw(seed, c.key.nameMix, n)
+	switch c.rule.valueType() {
+	case ruleSwitch:
+		return ruleResult{fired: d < c.rule.Probability}
+	case ruleError:
+		sum := 0.0
+		for _, choice := range c.rule.Errors {
+			sum += choice.Probability
+			if d < sum {
+				return ruleResult{fired: true, err: choice.Err}
+			}
+		}
+	default:
+	}
+	return ruleResult{}
 }
 
 // maxScopeValues is the number of scope pairs that select a counter. Further pairs are ignored.

@@ -167,8 +167,8 @@ func (r *Registry) compareAndDelete(key registryKey, matcher Matcher, expected *
 	}
 }
 
-// SetRules replaces the registry's rules and their seed. The registry consults the rules for a switch
-// only when no switch failpoint applies to its scope, so a test's switch failpoint always wins
+// SetRules replaces the registry's rules and their seed. The registry consults the rules for a key
+// only when no registered failpoint applies to its scope, so a test's failpoint always wins
 // over a rule.
 //
 // The first rule that matches the key and the scope decides, even if it did not activate the key. A
@@ -177,12 +177,13 @@ func (r *Registry) compareAndDelete(key registryKey, matcher Matcher, expected *
 // SetRules returns an error for a rule that an earlier rule always decides first, such as an exact
 // key after a pattern that matches it, since it could never fire.
 //
-// SetRules changes nothing and returns an error if a rule is invalid: an empty key, a probability
-// outside [0, 1], a key that is neither a pattern nor declared, or the same key and scope as
-// another rule. A pattern that matches no key is valid. An empty RuleSet clears the rules.
+// SetRules changes nothing and returns an error if a rule is invalid. An exact key must be declared
+// and match the rule's kind. Rules of the same kind cannot share a key and scope. A pattern that
+// matches no key is valid. An empty RuleSet clears the rules.
 //
 // A rule equal to one in the previous list keeps its execution counters, unless the seed changes.
-// Any other rule starts with fresh counters and fresh activation decisions.
+// Any other rule starts with fresh counters and fresh activation decisions. SetRules copies
+// installed rules' Errors slices.
 func (r *Registry) SetRules(set RuleSet) error {
 	if err := set.validate(); err != nil {
 		return err
@@ -211,21 +212,6 @@ func (r *Registry) ClearRules(set RuleSet) bool {
 	}
 	r.rules.Store(nil)
 	return true
-}
-
-// fireRule reports whether the first rule that matches the key name and the scope fires.
-func (r *Registry) fireRule(name string, scope Scope) bool {
-	list := r.rules.Load()
-	// A zero Switch has no name, which a pattern would otherwise match.
-	if list == nil || name == "" {
-		return false
-	}
-	for _, c := range list.candidates(keyName(name)) {
-		if c.rule.Scope.matches(scope) {
-			return c.fire(list.seed, scope)
-		}
-	}
-	return false
 }
 
 // Configured reports whether a switch, fault, or nonempty rule set has ever been installed.

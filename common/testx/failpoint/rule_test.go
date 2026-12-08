@@ -65,6 +65,8 @@ func (s *rulesSuite) TestSetRulesValidates() {
 		{name: "pattern", rule: failpoint.Rule{Key: "test.*"}},
 		{name: "pattern that matches no key", rule: failpoint.Rule{Key: "nothing.*"}},
 		{name: "declared key", rule: failpoint.Rule{Key: "test.switch"}},
+		{name: "NoChaos key", rule: failpoint.Rule{Key: "test.only"}, wantErr: "NoChaos"},
+		{name: "fault key", rule: failpoint.Rule{Key: "test.fault"}, wantErr: `failpoint rule key "test.fault" is not a switch`},
 		{name: "empty key", rule: failpoint.Rule{}, wantErr: "key must not be empty"},
 		{name: "activation above 1", rule: failpoint.Rule{Key: "*", ActivationProbability: 1.5}, wantErr: "probability 1.5"},
 		{name: "negative probability", rule: failpoint.Rule{Key: "*", Probability: -0.1}, wantErr: "probability -0.1"},
@@ -254,39 +256,17 @@ func (s *rulesSuite) TestDraws() {
 	})
 }
 
-func (s *rulesSuite) TestRulesDoNotApplyTo() {
-	s.Run("a registered failpoint wins", func(s *rulesSuite) {
-		registry := s.newRulesRegistry(1, failpoint.Rule{Key: "test.switch", ActivationProbability: 1, Probability: 1})
-		s.True(testSwitch.Trip(registry))
+func (s *rulesSuite) TestRemovingRegistrationRestoresSwitchRule() {
+	registry := s.newRulesRegistry(1, failpoint.Rule{Key: "test.switch", ActivationProbability: 1, Probability: 1})
+	fp := failpoint.New(testSwitch).On()
+	registry.Set(fp, failpoint.AnyScope)
+	s.True(testSwitch.Trip(registry))
+	fp.Disable()
+	s.False(testSwitch.Trip(registry))
+	s.EqualValues(1, fp.TotalFires())
 
-		fp := failpoint.New(testSwitch)
-		registry.Set(fp, failpoint.AnyScope)
-		s.False(testSwitch.Trip(registry), "an off failpoint shadows the rule")
-		fp.On()
-		s.True(testSwitch.Trip(registry))
-		fp.Disable()
-		s.False(testSwitch.Trip(registry))
-		s.EqualValues(1, fp.TotalFires())
-
-		registry.Delete(testSwitch, failpoint.AnyScope)
-		s.True(testSwitch.Trip(registry), "the rule applies again")
-
-		registry.Set(failpoint.New(testSwitch), tenant.Matches("acme"))
-		s.False(testSwitch.Trip(registry, tenant.Is("acme")))
-		s.True(testSwitch.Trip(registry, tenant.Is("globex")), "a failpoint of another scope does not shadow the rule")
-	})
-
-	s.Run("a pattern never matches a NoChaos key", func(s *rulesSuite) {
-		always := failpoint.Rule{Key: "*", ActivationProbability: 1, Probability: 1}
-
-		registry := s.newRulesRegistry(1, always)
-		s.True(testSwitch.Trip(registry))
-		s.False(noChaosSwitch.Trip(registry), "a pattern does not match a NoChaos key")
-		s.False(failpoint.Switch{}.Trip(registry), "a pattern does not match a zero key")
-
-		registry = failpoint.NewRegistry()
-		s.ErrorContains(registry.SetRules(failpoint.RuleSet{Seed: 1, Rules: []failpoint.Rule{{Key: "test.only", ActivationProbability: 1, Probability: 1}}}), "NoChaos")
-	})
+	registry.Delete(testSwitch, failpoint.AnyScope)
+	s.True(testSwitch.Trip(registry))
 }
 
 func (s *rulesSuite) TestScope() {

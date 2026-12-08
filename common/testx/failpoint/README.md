@@ -21,7 +21,7 @@ var SkipCache = failpoint.NewSwitch("billing.skipCache",
 `NewSwitch` panics if the name is declared twice or the description is empty, so declare each key
 next to the code that checks it. The description is the key's documentation, so it needs no comment.
 
-Rules (see below) can fire any switch at random unless it is declared `failpoint.NoChaos`, which
+Rules (see below) can fire any switch or fault key at random unless it is declared `failpoint.NoChaos`, which
 no rule can fire. Declare a key `NoChaos` if firing it is not legal behavior of the production
 code, such as a test's synchronization point:
 
@@ -170,17 +170,24 @@ err := registry.SetRules(failpoint.RuleSet{
 })
 ```
 
-- `Key` is a declared switch name or a pattern in which `*` matches any text.
+- `Key` is a declared key name or a pattern in which `*` matches any text. Rules with `Errors`
+  select fault keys. Rules without `Errors` select switches. An exact key must match the rule's kind.
   A pattern never matches a `NoChaos` key, and a rule that names one is an error. A pattern that
   matches no key is valid.
 - `Scope` requires an execution to report all the pairs in its `Matcher`.
 - `ActivationProbability` is the chance that a matching key is on. It is decided once per key and
   rule, until the rule or the seed changes.
-- `Probability` is the chance that an execution of an activated key fires.
+- `Probability` is the chance that an execution of an activated switch fires.
+- `Errors` lists `ErrorChoice{Err, Probability}` values in draw order. Leave the rule's
+  `Probability` at 0. Each execution of an activated fault key draws once and returns the first
+  error whose cumulative probability exceeds the draw. Unassigned probability yields no error.
+  Weights sum to at most 1, with a small rounding tolerance. Errors must be non-nil, comparable,
+  and unique by Go equality.
 - The first rule that matches the key and the scope decides, even if it did not activate the key.
   A rule with an activation probability of 0 keeps a key out of the rules after it. An earlier
-  rule shadows a later rule if it covers the later rule's keys and the later scope contains
-  all the earlier scope's pairs. A shadowed rule is an error, so put the specific rule first.
+  rule shadows a later rule of the same kind if it covers the later rule's keys and the later
+  scope contains all the earlier scope's pairs. A shadowed rule is an error, so put the specific
+  rule first.
 
 Rules apply to a key only if no failpoint is registered for it and the scope, so a test's failpoint
 always wins, even one that is off. A rule never makes `failpointtest.Inject` fail.
@@ -208,17 +215,24 @@ rules:
   - key: billing.*
     activationProbability: 0.5
     probability: 0.1
+  - key: billing.beforeLoad
+    activationProbability: 1
+    errors:
+      Timeout: 0.05
+      Unavailable: 0.1
 ```
 
 ```go
 spec, err := failpoint.DecodeRules(raw) // an unknown field or a wrong type is an error
-set, err := spec.Resolve(map[string]failpoint.Dimension{"tenant": tenant}, 0)
+catalog := map[string]error{"Timeout": errTimeout, "Unavailable": errUnavailable}
+set, err := spec.Resolve(map[string]failpoint.Dimension{"tenant": tenant}, 0, catalog)
 err = registry.SetRules(set)
 ```
 
-- A `failpoint.Rule` with an unset probability has probability 0. In the data form, `RuleSpec`, both
-  probabilities are required and `Resolve` returns an error for a rule that leaves one out, so a
-  missing field is never read as a probability.
+- A `failpoint.Rule` with an unset probability has probability 0. In the data form, `RuleSpec`,
+  `activationProbability` is required for every rule and `probability` is required for switch rules.
+- An error rule uses a nonempty `errors` map instead of `probability`. Each name comes from the
+  catalog passed to `Resolve` and has a numeric weight. Choices are drawn in sorted name order.
 - `scope` maps dimension names to nonempty values. The caller supplies the dimensions
   a scope may name. `Resolve` rejects unknown names, names mapped to the zero dimension, and
   multiple names for the same dimension.
