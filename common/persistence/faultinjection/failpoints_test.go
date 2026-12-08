@@ -3,8 +3,10 @@ package faultinjection_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
+	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/server/common/config"
 	"go.temporal.io/server/common/persistence"
 	"go.temporal.io/server/common/persistence/faultinjection"
@@ -27,7 +29,7 @@ func TestInjectorSuite(t *testing.T) {
 func (s *injectorSuite) TestKey() {
 	key := faultinjection.FailpointKey(config.ExecutionStoreName, "GetWorkflowExecution")
 	s.Equal("persistence.ExecutionStore.GetWorkflowExecution", key.Name())
-	s.Equal("Injects an error before the persistence method ExecutionStore.GetWorkflowExecution runs.", key.Description())
+	s.Equal("Injects an error before the persistence method ExecutionStore.GetWorkflowExecution runs by default. AfterExecution defers injection until the method succeeds.", key.Description())
 }
 
 func getTarget(namespaceID string) config.FaultInjectionTarget {
@@ -125,6 +127,60 @@ func (s *injectorSuite) TestUnknownKeyPanics() {
 	} {
 		s.Run(tc.name, func(s *injectorSuite) {
 			s.Panics(func() { faultinjection.FailpointKey(tc.store, tc.method) })
+		})
+	}
+}
+
+func (s *injectorSuite) TestRuleErrors() {
+	catalog := faultinjection.RuleErrors()
+	s.Len(catalog, 6)
+	s.ErrorAs(catalog["ShardOwnershipLost"], new(*persistence.ShardOwnershipLostError))
+	s.ErrorIs(catalog["DeadlineExceeded"], context.DeadlineExceeded)
+	s.ErrorAs(catalog["Timeout"], new(*persistence.TimeoutError))
+	s.ErrorAs(catalog["ExecuteAndTimeout"], new(*persistence.TimeoutError))
+	s.ErrorAs(catalog["ResourceExhausted"], new(*serviceerror.ResourceExhausted))
+	s.ErrorAs(catalog["Unavailable"], new(*serviceerror.Unavailable))
+}
+
+func (s *injectorSuite) TestAfterExecutionNil() {
+	s.NoError(faultinjection.AfterExecution(nil))
+}
+
+func (s *injectorSuite) TestFailpointExecution() {
+	timeout := &persistence.TimeoutError{Msg: "injected timeout"}
+	afterExecution := faultinjection.AfterExecution(timeout)
+	storeErr := errors.New("store failed")
+	for _, tc := range []struct {
+		name       string
+		injected   error
+		storeCalls int
+		storeErr   error
+		wantErr    error
+	}{
+		{name: "before execution", injected: timeout, wantErr: timeout},
+		{name: "after execution", injected: afterExecution, storeCalls: 1, wantErr: timeout},
+		{name: "store error wins", injected: afterExecution, storeCalls: 1, storeErr: storeErr, wantErr: storeErr},
+		{name: "wrapped marker", injected: fmt.Errorf("injected fault: %w", afterExecution), storeCalls: 1, wantErr: timeout},
+	} {
+		s.Run(tc.name, func(s *injectorSuite) {
+			registry := failpoint.NewRegistry()
+			key := faultinjection.FailpointKey(config.ExecutionStoreName, "GetWorkflowExecution")
+			failpointtest.Inject(s.T(), registry, key).Call(func(context.Context) error {
+				return tc.injected
+			})
+
+			ctrl := gomock.NewController(s.T())
+			baseFactory := mock.NewMockDataStoreFactory(ctrl)
+			baseStore := mock.NewMockExecutionStore(ctrl)
+			baseFactory.EXPECT().NewExecutionStore().Return(baseStore, nil)
+			request := &persistence.GetWorkflowExecutionRequest{}
+			baseStore.EXPECT().GetWorkflowExecution(gomock.Any(), request).Return(nil, tc.storeErr).Times(tc.storeCalls)
+			factory := faultinjection.NewFaultInjectionDatastoreFactory(nil, baseFactory, faultinjection.NewFailpointInjector(registry))
+			store, err := factory.NewExecutionStore()
+			s.NoError(err)
+
+			_, err = store.GetWorkflowExecution(s.Context(), request)
+			s.Same(tc.wantErr, err)
 		})
 	}
 }

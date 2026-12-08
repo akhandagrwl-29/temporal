@@ -33,7 +33,7 @@ func declareFailpointKeys() map[config.DataStoreName]map[string]failpoint.FaultK
 		for _, method := range methods {
 			keys[store][method] = failpoint.NewFaultKey(
 				fmt.Sprintf("persistence.%s.%s", store, method),
-				fmt.Sprintf("Injects an error before the persistence method %s.%s runs.", store, method),
+				fmt.Sprintf("Injects an error before the persistence method %s.%s runs by default. AfterExecution defers injection until the method succeeds.", store, method),
 			)
 		}
 	}

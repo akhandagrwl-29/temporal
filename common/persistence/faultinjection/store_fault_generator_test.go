@@ -173,6 +173,22 @@ func TestStoreFaultInjectorSuite(t *testing.T) {
 	parallelsuite.Run(t, &storeFaultInjectorSuite{})
 }
 
+func (s *storeFaultInjectorSuite) TestConfiguredExecuteAndTimeout() {
+	injector := configuredFaultInjector(&config.FaultInjectionDataStoreConfig{
+		Methods: map[string]config.FaultInjectionMethodConfig{
+			"GetWorkflowExecution": {Errors: map[string]float64{"ExecuteAndTimeout": 1}},
+		},
+	})
+	f := injector(config.FaultInjectionTarget{Method: "GetWorkflowExecution"})
+	called := false
+	err := f.inject(func() error {
+		called = true
+		return nil
+	})
+	s.True(called)
+	s.Equal(&persistence.TimeoutError{Msg: "fault injection error at GetWorkflowExecution with 1.00 rate: persistence.TimeoutError"}, err)
+}
+
 func (s *storeFaultInjectorSuite) TestRuntimeInjectorPrecedence() {
 	request := &persistence.GetWorkflowExecutionRequest{NamespaceID: "ns"}
 	var calls []string

@@ -1,12 +1,8 @@
 package faultinjection
 
 import (
-	"context"
+	"errors"
 	"fmt"
-
-	enumspb "go.temporal.io/api/enums/v1"
-	"go.temporal.io/api/serviceerror"
-	"go.temporal.io/server/common/persistence"
 )
 
 type (
@@ -20,6 +16,9 @@ type (
 )
 
 func newFaultFromError(err error, rate float64) fault {
+	if afterExecution, ok := errors.AsType[*afterExecutionError](err); ok {
+		return fault{err: afterExecution.Unwrap(), execOp: true, rate: rate}
+	}
 	return fault{
 		err:  err,
 		rate: rate,
@@ -30,32 +29,12 @@ func newFaultFromError(err error, rate float64) fault {
 // panic.
 func newFault(errName string, errRate float64, methodName string) fault {
 	header := fmt.Sprintf("fault injection error at %s with %.2f rate", methodName, errRate)
-	switch errName {
-	case "ShardOwnershipLost":
-		return newFaultFromError(&persistence.ShardOwnershipLostError{Msg: fmt.Sprintf("%s: persistence.ShardOwnershipLostError", header)}, errRate)
-	case "DeadlineExceeded":
-		// Real persistence store never returns context.DeadlineExceeded error. It returns persistence.TimeoutError instead.
-		// Therefor "DeadlineExceeded" shouldn't be used with fault injection. Use "Timeout" instead.
-		return newFaultFromError(fmt.Errorf("%s: %w", header, context.DeadlineExceeded), errRate)
-	case "Timeout":
-		return newFaultFromError(&persistence.TimeoutError{Msg: fmt.Sprintf("%s: persistence.TimeoutError", header)}, errRate)
-	case "ExecuteAndTimeout":
-		// Special error which emulates case, when caller got a Timeout error,
-		// but operation actually reached persistence and was executed successfully.
-		f := newFaultFromError(&persistence.TimeoutError{Msg: fmt.Sprintf("%s: persistence.TimeoutError", header)}, errRate)
-		f.execOp = true
-		return f
-	case "ResourceExhausted":
-		return newFaultFromError(&serviceerror.ResourceExhausted{
-			Cause:   enumspb.RESOURCE_EXHAUSTED_CAUSE_SYSTEM_OVERLOADED,
-			Scope:   enumspb.RESOURCE_EXHAUSTED_SCOPE_SYSTEM,
-			Message: fmt.Sprintf("%s: serviceerror.ResourceExhausted", header),
-		}, errRate)
-	case "Unavailable":
-		return newFaultFromError(serviceerror.NewUnavailablef("%s: serviceerror.Unavailable", header), errRate)
-	default:
+	err := namedError(errName, header)
+	if err == nil {
+		//nolint:forbidigo // a configuration error
 		panic(fmt.Sprintf("unsupported error type: %v", errName))
 	}
+	return newFaultFromError(err, errRate)
 }
 
 func (f *fault) inject(op func() error) error {

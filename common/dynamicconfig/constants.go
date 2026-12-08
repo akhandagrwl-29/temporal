@@ -4195,7 +4195,7 @@ WorkerActivitiesPerSecond, MaxConcurrentActivityTaskPollers.
 		// The failpoint rules module resolves and validates the decoded rules.
 		failpoint.DecodeRules,
 		failpoint.RuleSetSpec{},
-		`testing.failpointRules configures rules for servers with failpoints enabled. Rules can fire switches or supply errors or delays to fault keys.
+		`testing.failpointRules configures rules for servers with failpoints enabled. Rules can fire switches or supply delays or named persistence errors to fault keys.
 Invalid rules prevent startup when failpoints are enabled. Invalid updates leave the previous rules in place.`,
 	)
 )
