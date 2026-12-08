@@ -2,6 +2,7 @@ package failpoint_test
 
 import (
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 
@@ -164,6 +165,54 @@ func (s *registrySuite) TestKindsWithSameNameAreIndependent() {
 	registry.Delete(switchKey, failpoint.AnyScope)
 	s.False(switchKey.Trip(registry))
 	s.ErrorIs(testFault.Fail(s.Context(), registry), faultErr)
+}
+
+func (s *registrySuite) TestNeverExecuted() {
+	for _, tc := range []struct {
+		name    string
+		reached string
+		execute func(*registrySuite, *failpoint.Registry)
+	}{
+		{"Trip without a registration", testSwitch.Name(), func(s *registrySuite, registry *failpoint.Registry) {
+			s.False(testSwitch.Trip(registry))
+		}},
+		{"Trip with an enabled registration", scopeSwitch.Name(), func(s *registrySuite, registry *failpoint.Registry) {
+			registry.Set(failpoint.New(scopeSwitch).On(), failpoint.AnyScope)
+			s.Equal(failpoint.Keys(), registry.NeverExecuted())
+			s.True(scopeSwitch.Trip(registry))
+		}},
+		{"Fail", testFault.Name(), func(s *registrySuite, registry *failpoint.Registry) {
+			s.NoError(testFault.Fail(s.Context(), registry))
+		}},
+		{"FailWith", testFault.Name(), func(s *registrySuite, registry *failpoint.Registry) {
+			s.NoError(testFault.FailWith(s.Context(), registry, "arg"))
+		}},
+		{"Hook with the same name as a switch", "", func(s *registrySuite, registry *failpoint.Registry) {
+			hook := failpoint.NewHookKey[bool](testSwitch.Name())
+			fp := failpoint.New(hook)
+			fp.Return(true)
+			registry.Set(fp, failpoint.AnyScope)
+			value, ok := hook.Execute(registry)
+			s.Equal([2]bool{true, true}, [2]bool{value, ok})
+		}},
+	} {
+		s.Run(tc.name, func(s *registrySuite) {
+			registry := failpoint.NewRegistry()
+			keys := failpoint.Keys()
+			s.Equal(keys, registry.NeverExecuted())
+
+			tc.execute(s, registry)
+			want := slices.DeleteFunc(keys, func(key failpoint.KeyInfo) bool { return key.Name == tc.reached })
+			s.Equal(want, registry.NeverExecuted())
+		})
+	}
+}
+
+func (s *registrySuite) TestUndeclaredKeyDoesNotConfigureRegistry() {
+	registry := failpoint.NewRegistry()
+	key := failpoint.NewHookKey[int]("test.internal")
+	registry.Set(failpoint.New(key), failpoint.AnyScope)
+	s.False(registry.Configured())
 }
 
 func (s *registrySuite) TestNonemptyRulesConfigureRegistry() {

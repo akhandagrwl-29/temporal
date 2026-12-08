@@ -260,3 +260,17 @@ This entry in `testing.failpointRules` delays replication sends for one namespac
   probability: 1
   delay: {max: "10s"}
 ```
+
+## Inventory and coverage
+
+`failpoint.Keys()` lists declared keys sorted by name, with their description, class, and kind.
+`KeyClassChaos` is the default for keys declared without `NoChaos`. Patterns fire eligible switch
+keys and fault keys. Check `Kind` to choose a matching rule.
+
+`registry.NeverExecuted()` lists the declared keys that no `Trip`, `Fail`, or `FailWith` call
+reached. A call counts even if no failpoint or rule fires. The first execution records the key.
+Later executions use a lock-free lookup with no allocation. A nil registry skips tracking.
+
+`registry.Configured()` reports whether a switch or fault registration or a nonempty rule set was
+ever installed. Temporal test clusters use it to decide whether to log never-executed keys during
+teardown.

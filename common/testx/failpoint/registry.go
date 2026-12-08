@@ -33,6 +33,7 @@ type Registry struct {
 	rules atomic.Pointer[ruleList]
 
 	configured atomic.Bool
+	executed   syncMap[registryKey, struct{}]
 }
 
 // NewRegistry creates a new failpoint registry for testing.
@@ -62,6 +63,12 @@ func (r *Registry) Get[F Handle](key KeyOf[F], matcher Matcher) F {
 
 // lookup returns the most specific match, breaking ties by registration order, even if it is off.
 func (r *Registry) lookup(key registryKey, scope Scope) entry {
+	if key.name != "" && (key.kind == kindSwitch || key.kind == kindFault) {
+		// After the first execution, recording is a lock-free lookup with no allocation.
+		if _, ok := r.executed.load(key); !ok {
+			r.executed.loadOrStore(key, struct{}{})
+		}
+	}
 	snapshot := r.failpoints.Load()
 	if snapshot == nil {
 		return nil
@@ -212,6 +219,18 @@ func (r *Registry) ClearRules(set RuleSet) bool {
 	}
 	r.rules.Store(nil)
 	return true
+}
+
+// NeverExecuted returns declared keys that no Trip, Fail, or FailWith call reached on this registry,
+// sorted by name. Reaching a key counts even if no failpoint or rule fires.
+func (r *Registry) NeverExecuted() []KeyInfo {
+	var never []KeyInfo
+	for _, key := range Keys() {
+		if _, ok := r.executed.load(registryKey{name: key.Name, kind: keyKind(key.Kind)}); !ok {
+			never = append(never, key)
+		}
+	}
+	return never
 }
 
 // Configured reports whether a switch, fault, or nonempty rule set has ever been installed.

@@ -1,7 +1,9 @@
 package failpoint_test
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -34,6 +36,23 @@ func (s *keySuite) TestSwitch() {
 	} {
 		s.Run(tc.name+" panics", func(s *keySuite) {
 			s.Panics(func() { failpoint.NewSwitch(tc.key, tc.description) })
+		})
+	}
+}
+
+func (s *keySuite) TestKeys() {
+	hook := failpoint.NewHookKey[string]("test.hook")
+	keys := failpoint.Keys()
+	s.True(slices.IsSortedFunc(keys, func(a, b failpoint.KeyInfo) int { return cmp.Compare(a.Name, b.Name) }))
+	s.False(slices.ContainsFunc(keys, func(key failpoint.KeyInfo) bool { return key.Name == hook.Name() }))
+	for _, want := range []failpoint.KeyInfo{
+		{Name: "test.switch", Description: "test key", Class: failpoint.KeyClassChaos, Kind: failpoint.KeyKindSwitch, Switch: testSwitch},
+		{Name: "test.only", Description: "test key", Class: failpoint.KeyClassNoChaos, Kind: failpoint.KeyKindSwitch, Switch: noChaosSwitch},
+		{Name: "test.fault", Description: "test fault key", Class: failpoint.KeyClassChaos, Kind: failpoint.KeyKindFault, Fault: testFault},
+		{Name: "errrule.nochaos", Description: "A NoChaos fault key for rule tests.", Class: failpoint.KeyClassNoChaos, Kind: failpoint.KeyKindFault, Fault: noChaosFault},
+	} {
+		s.Run(want.Name, func(s *keySuite) {
+			s.Contains(keys, want)
 		})
 	}
 }
