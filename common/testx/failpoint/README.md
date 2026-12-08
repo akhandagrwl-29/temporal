@@ -84,15 +84,13 @@ var Tenant = failpoint.NewDimension("tenant")
 if s.failpoints != nil && SkipCache.Trip(s.failpoints, Tenant.Is(tenantID)) { ... }
 ```
 
-A failpoint is registered with a matcher on one dimension (`Tenant.Is("a")`), or with none, in which
-case it applies to every execution.
+A failpoint can be registered with a matcher such as `Tenant.Matches("acme")`. Use `a.And(b)`
+to require every pair from both matchers. A matcher can hold one pair per dimension.
+Only registrations with the key's name and kind apply.
 
-A call with a scope uses the first of these that is registered:
-
-1. the failpoint whose matcher matches the scope,
-2. the failpoint without a matcher.
-
-A call without a scope only sees failpoints without a matcher.
+The matching registration with the most pairs applies. The first registered wins a tie.
+`failpoint.AnyScope` matches every call with zero pairs, so it applies when no scoped
+registration matches.
 
 A failpoint for one scope takes priority over the general one, even if it is off, so an off failpoint
 leaves a tenant out of one that applies to everyone. With a general failpoint that is on, and one for
@@ -108,6 +106,8 @@ failpointtest.Inject(t, registry, SkipCache, failpointtest.Scoped(Tenant.Matches
 | `SkipCache.Trip(registry, Tenant.Is("acme"))` | the one for `acme` | false |
 | `SkipCache.Trip(registry, Tenant.Is("globex"))` | the general one | true |
 | `SkipCache.Trip(registry)` | the general one | true |
+
+Multiple `failpointtest.Scoped` options require every supplied matcher to match.
 
 ## Trip it in a test
 
@@ -173,14 +173,14 @@ err := registry.SetRules(failpoint.RuleSet{
 - `Key` is a declared switch name or a pattern in which `*` matches any text.
   A pattern never matches a `NoChaos` key, and a rule that names one is an error. A pattern that
   matches no key is valid.
-- `Scope` limits the rule to the executions its `Matcher` matches.
+- `Scope` requires an execution to report all the pairs in its `Matcher`.
 - `ActivationProbability` is the chance that a matching key is on. It is decided once per key and
   rule, until the rule or the seed changes.
 - `Probability` is the chance that an execution of an activated key fires.
 - The first rule that matches the key and the scope decides, even if it did not activate the key.
-  A rule with an activation probability of 0 keeps a key out of the rules after it. A rule that an
-  earlier rule always decides first, such as `billing.charge` after `billing.*` with the same
-  scope, is an error, so put the specific rule first.
+  A rule with an activation probability of 0 keeps a key out of the rules after it. An earlier
+  rule shadows a later rule if it covers the later rule's keys and the later scope contains
+  all the earlier scope's pairs. A shadowed rule is an error, so put the specific rule first.
 
 Rules apply to a key only if no failpoint is registered for it and the scope, so a test's failpoint
 always wins, even one that is off. A rule never makes `failpointtest.Inject` fail.
@@ -219,9 +219,9 @@ err = registry.SetRules(set)
 - A `failpoint.Rule` with an unset probability has probability 0. In the data form, `RuleSpec`, both
   probabilities are required and `Resolve` returns an error for a rule that leaves one out, so a
   missing field is never read as a probability.
-- `scope` is a dimension name and a value. The package has no dimensions of its own: the caller
-  supplies the dimensions a scope may name, and `Resolve` returns an error for any other. A scope
-  has at most one entry.
+- `scope` maps dimension names to nonempty values. The caller supplies the dimensions
+  a scope may name. `Resolve` rejects unknown names, names mapped to the zero dimension, and
+  multiple names for the same dimension.
 - `Resolve` validates the list as `SetRules` does. Without a `seed`, the set has the
   fallback seed that is the second argument of `Resolve`.
 

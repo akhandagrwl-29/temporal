@@ -17,6 +17,12 @@ func TestScopeSuite(t *testing.T) {
 
 type tenantID string
 
+func (s *scopeSuite) TestMatcherEqual() {
+	byTenant, byRegion := tenant.Matches("acme"), region.Matches("eu")
+	s.True(byTenant.And(byRegion).Equal(byRegion.And(byTenant)))
+	s.True(failpoint.AnyScope.Equal(failpoint.AnyScope.And(failpoint.AnyScope)))
+}
+
 func (s *scopeSuite) TestDimensionValuesAreComparedAsStrings() {
 	tenant := failpoint.NewDimension("scope.tenant")
 	registry := failpoint.NewRegistry()

@@ -33,14 +33,14 @@ func newRuleList(set RuleSet, prev *ruleList) *ruleList {
 
 func (l *ruleList) sameAs(set RuleSet) bool {
 	return l != nil && l.seed == set.Seed &&
-		slices.EqualFunc(l.rules, set.Rules, func(s *ruleState, rule Rule) bool { return s.Rule == rule })
+		slices.EqualFunc(l.rules, set.Rules, func(s *ruleState, rule Rule) bool { return s.Rule.Equal(rule) })
 }
 
 func (l *ruleList) find(seed uint64, rule Rule) *ruleState {
 	if l == nil || l.seed != seed {
 		return nil
 	}
-	if i := slices.IndexFunc(l.rules, func(s *ruleState) bool { return s.Rule == rule }); i >= 0 {
+	if i := slices.IndexFunc(l.rules, func(s *ruleState) bool { return s.Rule.Equal(rule) }); i >= 0 {
 		return l.rules[i]
 	}
 	return nil

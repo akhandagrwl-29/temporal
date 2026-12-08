@@ -50,11 +50,6 @@ type RuleSet struct {
 
 func (s RuleSet) validate() error {
 	rules := s.Rules
-	type id struct {
-		key   KeyPattern
-		scope Matcher
-	}
-	seen := make(map[id]bool, len(rules))
 	for n, rule := range rules {
 		if rule.Key == "" {
 			return errors.New("failpoint rule key must not be empty")
@@ -69,12 +64,10 @@ func (s RuleSet) validate() error {
 				return fmt.Errorf("failpoint rule probability %v for key %q is not in [0, 1]", p, rule.Key)
 			}
 		}
-		i := id{rule.Key, rule.Scope}
-		if seen[i] {
-			return fmt.Errorf("duplicate failpoint rule for key %q and scope", rule.Key)
-		}
-		seen[i] = true
 		for _, earlier := range rules[:n] {
+			if earlier.Key == rule.Key && earlier.Scope.Equal(rule.Scope) {
+				return fmt.Errorf("duplicate failpoint rule for key %q and scope", rule.Key)
+			}
 			if earlier.shadows(rule) {
 				return fmt.Errorf("failpoint rule for key %q and scope %s is never reached: the earlier rule for key %q and scope %s decides first",
 					rule.Key, rule.Scope, earlier.Key, earlier.Scope)
@@ -113,9 +106,15 @@ type Rule struct {
 	Probability float64
 }
 
+// Equal reports whether the rules have the same key, scope, and probabilities.
+func (r Rule) Equal(other Rule) bool {
+	return r.Key == other.Key && r.Scope.Equal(other.Scope) &&
+		r.ActivationProbability == other.ActivationProbability && r.Probability == other.Probability
+}
+
 // shadows reports whether r decides every execution that later could, so later is never reached. It
 // is conservative: it compares key patterns as text, which finds a pattern before an exact name and
 // a pattern before a narrower one, and it does not find every case.
 func (r Rule) shadows(later Rule) bool {
-	return r.Key.matches(keyName(later.Key)) && (r.Scope.any() || r.Scope == later.Scope)
+	return r.Key.matches(keyName(later.Key)) && r.Scope.subsetOf(later.Scope)
 }

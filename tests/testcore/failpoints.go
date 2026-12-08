@@ -19,7 +19,7 @@ func (e *TestEnv) InjectFailpoint(key failpoint.Switch, opts ...failpointtest.Op
 
 // InjectFailpointIn is InjectFailpoint for a namespace and a cluster that are not necessarily the
 // ones of a TestEnv. A failpoint is always limited to one namespace, because a shared cluster
-// runs the tests of many namespaces.
+// runs the tests of many namespaces. Scoped options further restrict the namespace match.
 func InjectFailpointIn(
 	t testing.TB,
 	cluster *TestCluster,
