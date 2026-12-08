@@ -9,6 +9,7 @@ type (
 	FaultInjectionDataStoreFactory struct {
 		baseFactory persistence.DataStoreFactory
 		fiConfig    *config.FaultInjection
+		injectors   []config.FaultInjector
 
 		taskStore          persistence.TaskStore
 		fairTaskStore      persistence.TaskStore
@@ -22,13 +23,20 @@ type (
 	}
 )
 
+// NewFaultInjectionDatastoreFactory tries the configured injector, supplied injectors, then YAML faults.
 func NewFaultInjectionDatastoreFactory(
 	fiConfig *config.FaultInjection,
 	baseFactory persistence.DataStoreFactory,
+	injectors ...config.FaultInjector,
 ) *FaultInjectionDataStoreFactory {
+	if fiConfig == nil {
+		fiConfig = &config.FaultInjection{}
+	}
 	return &FaultInjectionDataStoreFactory{
 		baseFactory: baseFactory,
 		fiConfig:    fiConfig,
+		//nolint:staticcheck // Preserve support for legacy runtime injection.
+		injectors: append([]config.FaultInjector{fiConfig.Injector}, injectors...),
 	}
 }
 
@@ -202,5 +210,5 @@ func (d *FaultInjectionDataStoreFactory) storeFaultInjector(storeName config.Dat
 	if !ok {
 		storeConfig = config.FaultInjectionDataStoreConfig{}
 	}
-	return newStoreFaultInjector(storeName, &storeConfig, d.fiConfig.Injector)
+	return newStoreFaultInjector(storeName, &storeConfig, d.injectors...)
 }
