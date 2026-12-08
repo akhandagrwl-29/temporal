@@ -117,7 +117,7 @@ func (f *Failpoint[T]) Pause(duration time.Duration) {
 }
 
 // execute snapshots the configuration so callbacks and waits run without the failpoint lock.
-func (f *Failpoint[T]) execute(ctx context.Context, arg any) (T, bool, error) {
+func (f *Failpoint[T]) execute(ctx context.Context, observers *observerHub, arg any, scope Scope) (value T, ok bool, err error) {
 	var zero T
 	f.mu.Lock()
 	if f.config.action == ActionNone {
@@ -131,6 +131,7 @@ func (f *Failpoint[T]) execute(ctx context.Context, arg any) (T, bool, error) {
 	}
 	f.mu.Unlock()
 
+	observers.snapshot().enqueue(Event{Kind: EventFire, Name: f.key.name, Action: config.action}, scope, nil)
 	switch config.action {
 	case ActionReturn:
 		return config.value, true, nil

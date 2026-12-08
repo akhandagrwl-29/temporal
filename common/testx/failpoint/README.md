@@ -261,6 +261,35 @@ This entry in `testing.failpointRules` delays replication sends for one namespac
   delay: {max: "10s"}
 ```
 
+## Observe decisions
+
+`registry.Observe(fn)` reports rule activation decisions and fires of rules and registered
+failpoints. Use `failpoint.TraceTo(w)` to write parseable lines with the `CHAOS ` prefix.
+
+```go
+stop := registry.Observe(failpoint.TraceTo(os.Stderr))
+// Run the code under test, then drain the observer's queue within ctx's deadline.
+err := stop(ctx)
+```
+
+```text
+CHAOS event=activation key="billing.skipCache" rule="billing.*" active=true
+CHAOS event=fire key="billing.skipCache" scope="tenant=acme" execution=1 action=On rule="billing.*"
+```
+
+Switch, error, and delay rule fires use `On`, `Error`, and `Delay` respectively. Registered
+failpoint fires use `Return`, `Call`, `Block`, or `Pause` and have `execution=0`. Rule events
+include the rule's key pattern and, for a scoped rule, its `scopematch`.
+
+Each observer runs on its own goroutine. Executions queue events without waiting for it. A full
+queue drops events and reports their count as `CHAOS event=dropped count=n`. Events from one
+goroutine arrive in order. For concurrent fires, the execution number gives the decision order
+for a rule, key, and scope. A key's activations are queued before its rule fires while the rules
+stay in place. Attach the observer before the first execution to see those activations.
+
+Temporal Server starts tracing to stdout when it first applies nonempty `testing.failpointRules`
+and waits up to five seconds to drain the trace at shutdown.
+
 ## Inventory and coverage
 
 `failpoint.Keys()` lists declared keys sorted by name, with their description, class, and kind.

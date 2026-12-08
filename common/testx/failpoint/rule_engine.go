@@ -5,6 +5,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -13,15 +14,19 @@ import (
 type ruleList struct {
 	seed  uint64
 	rules []*ruleState
+	// Get the emitter before passing a scope so variadic scopes can stay on the stack.
+	emit func() *observerList
 	// byKey caches the matching rules per key. It is unbounded: key names come from code, never
 	// from request data such as an HTTP path.
 	byKey syncMap[registryKey, []candidate]
+	// missMu ensures activations are queued before any execution can use the candidates.
+	missMu sync.Mutex
 }
 
 // newRuleList returns the list of set. A rule that equals one of prev keeps its state, unless the
 // seed changed, since the state holds draws of the seed.
-func newRuleList(set RuleSet, prev *ruleList) *ruleList {
-	next := &ruleList{seed: set.Seed, rules: make([]*ruleState, len(set.Rules))}
+func newRuleList(set RuleSet, prev *ruleList, emit func() *observerList) *ruleList {
+	next := &ruleList{seed: set.Seed, rules: make([]*ruleState, len(set.Rules)), emit: emit}
 	for i, rule := range set.Rules {
 		if kept := prev.find(set.Seed, rule); kept != nil {
 			next.rules[i] = kept
@@ -61,29 +66,31 @@ func (l *ruleList) candidates(key registryKey) []candidate {
 	if info.noChaos || (declared && info.kind != key.kind) {
 		return nil
 	}
+	l.missMu.Lock()
+	defer l.missMu.Unlock()
+	if cs, ok := l.byKey.load(key); ok {
+		return cs
+	}
 	name := keyName(key.name)
 	var cs []candidate
 	for _, rule := range l.rules {
 		if rule.valueType().keyKind() != key.kind || !rule.Key.matches(name) {
 			continue
 		}
-		cs = append(cs, candidate{rule: rule, key: rule.keyState(l.seed, name)})
+		st, created := rule.keyState(l.seed, name)
+		if created {
+			l.emit().enqueue(Event{Kind: EventActivation, Name: key.name, Active: st.activated}, nil, &rule.Rule)
+		}
+		cs = append(cs, candidate{rule: rule, key: st})
 	}
-	cs, _ = l.byKey.loadOrStore(key, cs)
+	l.byKey.loadOrStore(key, cs)
 	return cs
 }
 
-// fireRule returns the result of the first rule that matches the key and the scope.
-func (r *Registry) fireRule(key registryKey, scope Scope) ruleResult {
-	// A zero key has no name, which a pattern would otherwise match.
-	if r == nil || key.name == "" {
-		return ruleResult{}
-	}
-	if list := r.rules.Load(); list != nil {
-		for _, c := range list.candidates(key) {
-			if c.rule.Scope.matches(scope) {
-				return c.fire(list.seed, scope)
-			}
+func (l *ruleList) fire(key registryKey, scope Scope) ruleResult {
+	for _, c := range l.candidates(key) {
+		if c.rule.Scope.matches(scope) {
+			return c.fire(l, key.name, scope)
 		}
 	}
 	return ruleResult{}
@@ -97,13 +104,13 @@ type ruleState struct {
 	keys syncMap[keyName, *keyState]
 }
 
-func (r *ruleState) keyState(seed uint64, name keyName) *keyState {
+func (r *ruleState) keyState(seed uint64, name keyName) (*keyState, bool) {
 	if st, ok := r.keys.load(name); ok {
-		return st
+		return st, false
 	}
 	mix := nameMix(string(name))
-	st, _ := r.keys.loadOrStore(name, &keyState{activated: draw(seed, mix, 0) < r.ActivationProbability, nameMix: mix})
-	return st
+	st, loaded := r.keys.loadOrStore(name, &keyState{activated: draw(seed, mix, 0) < r.ActivationProbability, nameMix: mix})
+	return st, !loaded
 }
 
 func nameMix(name string) uint64 {
@@ -144,30 +151,39 @@ type ruleResult struct {
 	delay time.Duration
 }
 
-func (c candidate) fire(seed uint64, scope Scope) ruleResult {
+func (c candidate) fire(list *ruleList, name string, scope Scope) ruleResult {
 	if !c.key.activated {
 		return ruleResult{}
 	}
 	n := c.key.counter(scope).Add(1)
-	d := draw(seed, c.key.nameMix, n)
+	d := draw(list.seed, c.key.nameMix, n)
+	var result ruleResult
+	var action Action
 	switch c.rule.valueType() {
 	case ruleSwitch:
-		return ruleResult{fired: d < c.rule.Probability}
+		if d < c.rule.Probability {
+			result, action = ruleResult{fired: true}, ActionOn
+		}
 	case ruleDelay:
 		if d < c.rule.Probability {
-			return ruleResult{fired: true, delay: sampleDelay(*c.rule.Delay, seed, c.key.nameMix, n)}
+			result = ruleResult{fired: true, delay: sampleDelay(*c.rule.Delay, list.seed, c.key.nameMix, n)}
+			action = ActionDelay
 		}
 	case ruleError:
 		sum := 0.0
 		for _, choice := range c.rule.Errors {
 			sum += choice.Probability
 			if d < sum {
-				return ruleResult{fired: true, err: choice.Err}
+				result, action = ruleResult{fired: true, err: choice.Err}, ActionError
+				break
 			}
 		}
 	default:
 	}
-	return ruleResult{}
+	if result.fired {
+		list.emit().enqueue(Event{Kind: EventFire, Name: name, Execution: n, Action: action}, scope, &c.rule.Rule)
+	}
+	return result
 }
 
 // maxScopeValues is the number of scope pairs that select a counter. Further pairs are ignored.

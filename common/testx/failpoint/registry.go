@@ -34,6 +34,7 @@ type Registry struct {
 
 	configured atomic.Bool
 	executed   syncMap[registryKey, struct{}]
+	observers  observerHub
 }
 
 // NewRegistry creates a new failpoint registry for testing.
@@ -202,7 +203,7 @@ func (r *Registry) SetRules(set RuleSet) error {
 	case len(set.Rules) == 0:
 		r.rules.Store(nil)
 	case !prev.sameAs(set):
-		r.rules.Store(newRuleList(set, prev))
+		r.rules.Store(newRuleList(set, prev, r.observers.snapshot))
 		r.configured.Store(true)
 	default:
 	}
@@ -219,6 +220,18 @@ func (r *Registry) ClearRules(set RuleSet) bool {
 	}
 	r.rules.Store(nil)
 	return true
+}
+
+// fireRule returns the result of the first rule that matches the key and the scope.
+func (r *Registry) fireRule(key registryKey, scope Scope) ruleResult {
+	// A zero key has no name, which a pattern would otherwise match.
+	if r == nil || key.name == "" {
+		return ruleResult{}
+	}
+	if list := r.rules.Load(); list != nil {
+		return list.fire(key, scope)
+	}
+	return ruleResult{}
 }
 
 // NeverExecuted returns declared keys that no Trip, Fail, or FailWith call reached on this registry,

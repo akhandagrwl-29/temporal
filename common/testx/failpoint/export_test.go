@@ -13,3 +13,5 @@ func (f *SwitchFailpoint) IsOn() bool {
 func UndeclaredSwitch(name string) Switch {
 	return Switch{keyBase{name: name}}
 }
+
+const ObserverQueueSize = observerQueueSize

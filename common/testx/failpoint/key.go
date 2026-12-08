@@ -65,7 +65,7 @@ func (k Switch) newHandle() *SwitchFailpoint {
 func (k Switch) Trip(registry *Registry, scope ...ScopeValue) bool {
 	key := k.registryKey()
 	if fp := lookupRegistered[bool](registry, key, scope); fp != nil {
-		on, _, _ := fp.execute(context.Background(), nil)
+		on, _, _ := fp.execute(context.Background(), &registry.observers, nil, scope)
 		return on
 	}
 	return registry.fireRule(key, scope).fired
@@ -104,7 +104,7 @@ func (k FaultKey) FailWith(ctx context.Context, registry *Registry, arg any, sco
 	}
 	key := k.registryKey()
 	if fp := lookupRegistered[error](registry, key, scope); fp != nil {
-		value, _, err := fp.execute(ctx, arg)
+		value, _, err := fp.execute(ctx, &registry.observers, arg, scope)
 		if err != nil {
 			return err
 		}
@@ -143,7 +143,7 @@ func (k HookKey[T]) newHandle() *Failpoint[T] {
 // A nil Registry has no failpoints.
 func (k HookKey[T]) Execute(registry *Registry, scope ...ScopeValue) (value T, ok bool) {
 	if fp := lookupRegistered[T](registry, k.registryKey(), scope); fp != nil {
-		value, ok, _ = fp.execute(context.Background(), nil)
+		value, ok, _ = fp.execute(context.Background(), &registry.observers, nil, scope)
 	}
 	return value, ok
 }
